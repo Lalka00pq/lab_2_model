@@ -105,7 +105,11 @@ class ReportIntegrationTests(unittest.TestCase):
             report_path = output_directory / "report.md"
             report = report_path.read_text(encoding="utf-8")
             self.assertIn("# Титульный лист", report)
-            self.assertIn("Стационарная система баланса", report)
+            self.assertIn(r"\frac{dP_1}{dt}=8P_{0}-10.3P_1+4.6P_{2}", report)
+            self.assertIn(r"P_0=\frac{1}{1.000000000+3.478260870", report)
+            self.assertIn("Проверка нормировки", report)
+            self.assertIn("Z̄ = 1·0.198294 + 2·0.344859 + 3·0.399837", report)
+            self.assertIn("Gп = 30·3", report)
             self.assertIn("## Приложение. Листинги", report)
             self.assertIn("Максимальная стационарная чистая эффективность", report)
 

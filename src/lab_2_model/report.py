@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import factorial, fsum
 from pathlib import Path
 
 from lab_2_model.model import (
@@ -32,42 +33,149 @@ def _metrics_row(label: str, values: tuple[float, ...]) -> tuple[str, ...]:
     return (label, *(f"{value:.6f}" for value in values))
 
 
-def _equations(parameters: ModelParameters) -> list[str]:
+def _equations(
+    parameters: ModelParameters,
+    probabilities: tuple[float, ...],
+) -> list[str]:
     server_count = parameters.initial_servers
     arrival_rate = parameters.arrival_rate
     service_rate = parameters.service_rate
+
+    def format_rate(value: float) -> str:
+        return f"{value:g}"
+
+    dynamic_equations = [
+        rf"$$\frac{{dP_0}}{{dt}}=-{format_rate(arrival_rate)}P_0"
+        rf"+{format_rate(service_rate)}P_1,$$"
+    ]
+    for state in range(1, server_count):
+        leaving_rate = arrival_rate + state * service_rate
+        next_service_rate = (state + 1) * service_rate
+        dynamic_equations.append(
+            rf"$$\frac{{dP_{state}}}{{dt}}={format_rate(arrival_rate)}P_{{{state - 1}}}"
+            rf"-{format_rate(leaving_rate)}P_{state}"
+            rf"+{format_rate(next_service_rate)}P_{{{state + 1}}},$$"
+        )
+    dynamic_equations.append(
+        rf"$$\frac{{dP_{server_count}}}{{dt}}="
+        rf"{format_rate(arrival_rate)}P_{{{server_count - 1}}}"
+        rf"-{format_rate(server_count * service_rate)}P_{server_count},$$"
+    )
+
+    stationary_equations = [
+        rf"$$ {format_rate(arrival_rate)}P_0={format_rate(service_rate)}P_1,$$"
+    ]
+    for state in range(1, server_count):
+        next_service_rate = (state + 1) * service_rate
+        leaving_rate = arrival_rate + state * service_rate
+        stationary_equations.append(
+            rf"$$ {format_rate(arrival_rate)}P_{{{state - 1}}}"
+            rf"+{format_rate(next_service_rate)}P_{{{state + 1}}}"
+            rf"={format_rate(leaving_rate)}P_{state},$$"
+        )
+    stationary_equations.extend(
+        [
+            rf"$$ {format_rate(arrival_rate)}P_{{{server_count - 1}}}"
+            rf"={format_rate(server_count * service_rate)}P_{server_count},$$",
+            r"$$\sum_{k=0}^{n}P_k=1.$$",
+        ]
+    )
+
+    offered_load = arrival_rate / service_rate
+    erlang_weights = tuple(
+        offered_load**state / factorial(state) for state in range(server_count + 1)
+    )
+    normalizer = fsum(erlang_weights)
+    weight_terms = "+".join(f"{weight:.9f}" for weight in erlang_weights)
+    p0_calculation = (
+        rf"$$a=\frac{{{format_rate(arrival_rate)}}}{{{format_rate(service_rate)}}}"
+        rf"={offered_load:.9f},\qquad "
+        rf"P_0=\frac{{1}}{{{weight_terms}}}"
+        rf"=\frac{{1}}{{{normalizer:.9f}}}={probabilities[0]:.9f}.$$"
+    )
+    probability_calculations = []
+    for state in range(1, server_count + 1):
+        probability_calculations.append(
+            rf"$$P_{state}="
+            rf"\frac{{{offered_load:.9f}^{state}}}{{{state}!}}"
+            rf"\cdot {probabilities[0]:.9f}={probabilities[state]:.9f}.$$"
+        )
+    initial_zero_probabilities = "=".join(
+        f"P_{state}(0)" for state in range(1, server_count + 1)
+    )
+    normalization_sum = "+".join(
+        f"P_{state}" for state in range(server_count + 1)
+    )
+    occupancy_terms = " + ".join(
+        f"{state}·{probabilities[state]:.6f}"
+        for state in range(1, server_count + 1)
+    )
+    blocking_probability = probabilities[-1]
+    relative_throughput = 1.0 - blocking_probability
+    accepted_rate = arrival_rate * relative_throughput
+    mean_busy_servers = fsum(
+        state * probability for state, probability in enumerate(probabilities)
+    )
+    mean_idle_servers = server_count - mean_busy_servers
+    utilization = mean_busy_servers / server_count
+    revenue = parameters.reward_per_request * accepted_rate
+    operating_cost = parameters.operating_cost_per_server * server_count
+    idle_loss = parameters.idle_loss_per_server * mean_idle_servers
+    rejection_loss = (
+        parameters.rejection_loss_per_request * arrival_rate * blocking_probability
+    )
+    total_cost = operating_cost + idle_loss + rejection_loss
+    net_efficiency = revenue - total_cost
+
     equations = [
-        "Для состояний `S_k` (занято `k` ремонтников) динамическая система:",
-        "",
-        r"$$\frac{dP_0}{dt}=-\lambda P_0+\mu P_1,$$",
         (
-            r"$$\frac{dP_k}{dt}=\lambda P_{k-1}-(\lambda+k\mu)P_k"
-            r"+(k+1)\mu P_{k+1},\quad 1\le k<n,$$"
+            "Для состояний `S_k` (занято `k` ремонтников) подставляем "
+            f"`λ={format_rate(arrival_rate)} сут⁻¹`, "
+            f"`μ={format_rate(service_rate)} сут⁻¹` "
+            f"и `n={server_count}`. Получаем динамическую систему:"
         ),
-        r"$$\frac{dP_n}{dt}=\lambda P_{n-1}-n\mu P_n,\qquad P_0(0)=1,\quad P_{k>0}(0)=0.$$",
         "",
-        "Для исходного штата подставляем "
-        f"`n={server_count}`, `λ={arrival_rate:g} сут⁻¹`, "
-        f"`μ={service_rate:g} сут⁻¹`.",
+        *dynamic_equations,
         "",
-        "Стационарная система баланса и нормировки:",
-        "",
-        r"$$\lambda P_0=\mu P_1,$$",
-        (
-            r"$$\lambda P_{k-1}+ (k+1)\mu P_{k+1}"
-            r"=(\lambda+k\mu)P_k,\quad 1\le k<n,$$"
-        ),
-        r"$$\lambda P_{n-1}=n\mu P_n,\qquad \sum_{k=0}^{n}P_k=1.$$",
+        rf"$$P_0(0)=1,\qquad {initial_zero_probabilities}=0.$$",
         "",
         (
-            r"$$P_k=\frac{a^k/k!}{\sum_{j=0}^{n}a^j/j!},\quad "
-            r"a=\frac{\lambda}{\mu};\qquad P_{\mathrm{отк}}=P_n.$$"
+            "В стационарном режиме производные равны нулю. Подстановка тех же "
+            "интенсивностей в уравнения баланса даёт:"
         ),
+        "",
+        *stationary_equations,
+        "",
+        "Численное решение стационарной системы по формуле Эрланга:",
+        "",
+        r"$$P_k=\frac{a^k/k!}{\sum_{j=0}^{n}a^j/j!},\qquad "
+        r"a=\frac{\lambda}{\mu},\qquad P_{\mathrm{отк}}=P_n.$$",
+        "",
+        p0_calculation,
+        *probability_calculations,
+        (
+            "Проверка нормировки: "
+            + " + ".join(f"{probability:.9f}" for probability in probabilities)
+            + " = "
+            + f"{sum(probabilities):.9f} ≈ 1."
+        ),
+        "",
         (
             r"$$Q_{\mathrm{отн}}=1-P_n,\quad "
             r"A=\lambda(1-P_n),\quad "
             r"\overline{Z}=\sum_{k=0}^{n}kP_k,\quad "
             r"K_{\mathrm{зан}}=\frac{\overline{Z}}{n}.$$"
+        ),
+        (
+            f"Подставляем найденные вероятности для исходных "
+            f"{server_count} ремонтников: "
+            f"`Qотн = 1 − {blocking_probability:.6f} = {relative_throughput:.6f}`; "
+            f"`A = {arrival_rate:g} · {relative_throughput:.6f} "
+            f"= {accepted_rate:.6f} заявок/сут`; "
+            f"`Z̄ = {occupancy_terms} = {mean_busy_servers:.6f}`; "
+            f"`Kзан = {mean_busy_servers:.6f}/{server_count} = {utilization:.6f}`; "
+            f"`число простаивающих = {server_count} − {mean_busy_servers:.6f} "
+            f"= {mean_idle_servers:.6f}`."
         ),
         "",
         "Экономический критерий на одни сутки:",
@@ -77,6 +185,17 @@ def _equations(parameters: ModelParameters) -> list[str]:
             r"+q_{\mathrm{п}}(n-\overline{Z})"
             r"+q_{\mathrm{у}}\lambda P_n,\qquad "
             r"E(n)=q_{\mathrm{об}}A-G_{\mathrm{п}}(n).$$"
+        ),
+        "",
+        (
+            f"Для исходного штата (`n={server_count}`) численная подстановка даёт: "
+            f"`Gп = {parameters.operating_cost_per_server:g}·{server_count} "
+            f"+ {parameters.idle_loss_per_server:g}·({server_count} − {mean_busy_servers:.6f}) "
+            f"+ {parameters.rejection_loss_per_request:g}·{arrival_rate:g}·"
+            f"{blocking_probability:.6f} = {total_cost:.6f} руб./сут`; "
+            f"`E = {parameters.reward_per_request:g}·{accepted_rate:.6f} "
+            f"− {total_cost:.6f} "
+            f"= {net_efficiency:.6f} руб./сут`."
         ),
         "",
         (
@@ -194,7 +313,7 @@ def write_report(
         "",
         f"![Граф состояний исходной системы]({(Path('figures') / plots['state_graph.png'].name).as_posix()})",
         "",
-        *_equations(parameters),
+        *_equations(parameters, stationary_baseline.stationary.probabilities),
         "### Динамические вероятности в конце интервала",
         "",
         f"Численно интегрирована динамическая система из пустого состояния в течение "
